@@ -12,6 +12,7 @@ import {
   PlanNode,
   describeNode,
   getInput,
+  inputPorts,
   nodeKindLabel,
   nodeTitle,
 } from '../engine/plan';
@@ -29,7 +30,37 @@ export interface CanvasProps {
 }
 
 const CARD_W = 212;
-const PORT_ORDER: InputPort[] = ['in', 'left', 'right'];
+const PORT_ORDER: InputPort[] = ['in', 'left', 'right', 'edge', 'seed'];
+
+export function portLabel(port: InputPort): string {
+  switch (port) {
+    case 'in':
+      return '入';
+    case 'left':
+      return '左';
+    case 'right':
+      return '右';
+    case 'edge':
+      return '边';
+    case 'seed':
+      return '种';
+  }
+}
+
+export function portFullLabel(port: InputPort): string {
+  switch (port) {
+    case 'in':
+      return '输入';
+    case 'left':
+      return '左侧';
+    case 'right':
+      return '右侧';
+    case 'edge':
+      return '边表';
+    case 'seed':
+      return '种子表';
+  }
+}
 
 interface Measured {
   x: number;
@@ -42,6 +73,7 @@ interface Measured {
 
 function hasPort(node: PlanNode, port: InputPort): boolean {
   if (node.kind === 'join') return port === 'left' || port === 'right';
+  if (node.kind === 'reach') return port === 'edge' || port === 'seed';
   return node.kind === 'filter' || node.kind === 'project' ? port === 'in' : false;
 }
 
@@ -160,7 +192,7 @@ export default function Canvas(props: CanvasProps) {
           to: node.id,
           port,
           d,
-          label: port === 'left' || port === 'right' ? { x: (sx + tx) / 2, y: (sy + ty) / 2 - 7 } : null,
+          label: { x: (sx + tx) / 2, y: (sy + ty) / 2 - 7 },
           error: Boolean(state.compiled.get(node.id)?.error),
         });
       }
@@ -237,14 +269,14 @@ export default function Canvas(props: CanvasProps) {
                   className="edge-hit"
                   onClick={(e) => {
                     e.stopPropagation();
-                    props.onSelectEdge({ nodeId: edge.to, port: edge.port as 'left' | 'right' | 'in' });
+                    props.onSelectEdge({ nodeId: edge.to, port: edge.port });
                   }}
                 >
                   <title>点击查看该步的实际输入与输出</title>
                 </path>
                 {edge.label && (
                   <text className="edge-label" x={edge.label.x} y={edge.label.y} textAnchor="middle">
-                    {edge.port === 'left' ? '左' : '右'}
+                    {portLabel(edge.port)}
                   </text>
                 )}
               </g>
@@ -285,11 +317,18 @@ export default function Canvas(props: CanvasProps) {
                   <span className="hint">{node.leftAlias || 'l'} / {node.rightAlias || 'r'}</span>
                 </div>
               )}
+              {node.kind === 'reach' && (
+                <div className="card-row">
+                  <span className="strategy-pill">R* 去重并</span>
+                  <span className="strategy-pill alt">{node.strategy === 'closure' ? '全闭包后取源' : '逐源遍历'}</span>
+                  <span className="hint">{node.requests.length ? `${node.requests.length} 个请求源` : '请求=种子表'}</span>
+                </div>
+              )}
               <div className="port-row">
                 {PORT_ORDER.filter((p) => hasPort(node, p)).map((p) => (
-                  <div key={p} className="port" data-port={p} title={`输入口：${p}`}>
+                  <div key={p} className="port" data-port={p} title={`输入口：${portFullLabel(p)}`}>
                     <span className="port-dot" />
-                    {p === 'in' ? '入' : p === 'left' ? '左' : '右'}
+                    {portLabel(p)}
                   </div>
                 ))}
                 <button
@@ -316,7 +355,7 @@ export default function Canvas(props: CanvasProps) {
                         props.onDropOnPort(node.id, p);
                       }}
                     >
-                      接入{p === 'in' ? '' : p === 'left' ? '左侧' : '右侧'}
+                      接入{portFullLabel(p)}
                     </button>
                   ))}
                 </div>

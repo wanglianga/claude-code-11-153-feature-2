@@ -24,7 +24,8 @@ import {
   setLastOpened,
   SavedExercise,
 } from './state/db';
-import { BaseTable, createBaseTable } from './engine/table';
+import { BaseTable, createBaseTable, addBaseRow } from './engine/table';
+import { intCell, NULL_CELL } from './engine/values';
 import { PlanNode } from './engine/plan';
 import Canvas from './ui/Canvas';
 import Toolbox from './ui/Toolbox';
@@ -110,6 +111,69 @@ function Shell() {
       { name: 'payload', type: 'str' },
     ]);
     actions.addTable(next);
+  };
+
+  /**
+   * Performance-script phase 3: append deterministic dense shortcut edges
+   * i → (i + 128) mod N to the reach card's edge base table. This is a real
+   * table edit (the plan is untouched and the whole reach fixed point reruns),
+   * so the panel's script counters then reflect the augmented graph.
+   */
+  const addDenseEdges = () => {
+    const root = state.plan.rootId ? state.plan.nodes.find((n) => n.id === state.plan.rootId) ?? null : null;
+    if (!root || root.kind !== 'reach') {
+      actions.setMessage('请先把递归可达卡设为输出卡片，再追加稠密跨边');
+      return;
+    }
+    const edgeNode = state.plan.nodes.find((n) => n.id === root.edge) ?? null;
+    if (!edgeNode || edgeNode.kind !== 'source') {
+      actions.setMessage('稠密跨边按钮要求递归卡的“边”口直接连接一张来源表（内置 512 链示例即是）');
+      return;
+    }
+    const table = state.tables.find((t) => t.id === edgeNode.tableId);
+    if (!table) return;
+    const edgeSchema = state.compiled.get(root.id)?.inputSchemas.find((s) => s.port === 'edge')?.schema ?? [];
+    const fromSpec = edgeSchema.find((c) => c.key === root.edgeFromCol);
+    const toSpec = edgeSchema.find((c) => c.key === root.edgeToCol);
+    if (!fromSpec || !toSpec || fromSpec.type !== 'int' || toSpec.type !== 'int') {
+      actions.setMessage('稠密跨边剧本只支持两个 int 顶点列的链图');
+      return;
+    }
+    const fromIdx = table.columns.findIndex((c) => c.name === fromSpec.base);
+    const toIdx = table.columns.findIndex((c) => c.name === toSpec.base);
+    if (fromIdx < 0 || toIdx < 0) return;
+    let maxV = -1n;
+    for (const row of table.rows) {
+      for (const ci of [fromIdx, toIdx]) {
+        const cell = row.cells[ci];
+        if (cell && cell.t === 'int' && cell.v > maxV) maxV = cell.v;
+      }
+    }
+    const n = Number(maxV + 1n);
+    if (!Number.isFinite(n) || n <= 1 || n > 4096) {
+      actions.setMessage(`无法从边表确定链节点数（最大顶点 ${maxV}），跳过稠密跨边追加`);
+      return;
+    }
+    const already = table.rows.some((r) => {
+      const f = r.cells[fromIdx];
+      const t = r.cells[toIdx];
+      return f?.t === 'int' && t?.t === 'int' && f.v === 0n && t.v === 128n % BigInt(n);
+    });
+    if (already) {
+      actions.setMessage('稠密跨边（含 0→128）似乎已经追加过；可直接在剧本面板重跑对比，或在表数据里删除这些行');
+      return;
+    }
+    let next = table;
+    for (let i = 0; i < n; i++) {
+      const cells = table.columns.map((_, ci) => {
+        if (ci === fromIdx) return intCell(BigInt(i));
+        if (ci === toIdx) return intCell(BigInt((i + 128) % n));
+        return NULL_CELL;
+      });
+      next = addBaseRow(next, cells);
+    }
+    actions.setTables(state.tables.map((t) => (t.id === table.id ? next : t)));
+    actions.setMessage(`已向边表 ${table.alias} 追加 ${n} 条稠密跨边 i→(i+128) mod ${n}，递归结果与剧本计数已按新图重算`);
   };
 
   const save = async (name: string) => {
@@ -277,11 +341,20 @@ function Shell() {
           </div>
           <div className="center-body">
             {state.rightTab === 'result' && (
-              <ResultPanel state={state} onSelectRow={(i) => actions.selectRow(i)} onRunFull={runFull} onPreview={(n) => actions.preview(n)} />
+              <ResultPanel
+                state={state}
+                onSelectRow={(i) => actions.selectRow(i)}
+                onRunFull={runFull}
+                onPreview={(n) => actions.preview(n)}
+                onLocateEdge={(tableId, rid) => actions.highlightData(tableId, rid)}
+                onDeleteEdge={(tableId, rid) => actions.deleteTableRow(tableId, rid)}
+                onAddDenseEdges={addDenseEdges}
+              />
             )}
             {state.rightTab === 'data' && (
               <DataPanel
                 state={state}
+                highlight={state.dataHighlight}
                 onTable={(next) => actions.setTables(state.tables.map((t) => (t.id === next.id ? next : t)))}
                 onAddTable={addTable}
               />

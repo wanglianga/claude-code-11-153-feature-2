@@ -62,6 +62,36 @@ export const WALKTHROUGH: WalkthroughStep[] = [
     body:
       '先用“完整执行”跑完，记录建桶、比较、首批产出、驻留；再点“peek 前 20 行”从同一计划早停。未跑完前总行数显示“未定”。',
   },
+  {
+    title: '⑧ 正递归可达：环不会复制无穷行',
+    demoId: 'reach-loop',
+    body:
+      '边 a→b、b→a、b→c，种子 a：结果恰好 (a,a)、(a,b)、(a,c)。递归面板按轮并列种子、已发现关系与产生边；点 (a,c) 可逐跳看到 a→b、b→c 两条真实边（含边表稳定行 id）。这是去重并定点，不是袋投影。',
+  },
+  {
+    title: '⑨ 菱形双路：删一条边仍可达',
+    demoId: 'reach-diamond',
+    body:
+      's→a→t 与 s→b→t 两条路。点 t 关系的见证链里“删除此边”（或到表数据页删 s→a / a→t），回到递归面板看重核横幅：旧见证消失但 (s,t) 仍在，引擎用另一条路恢复见证。',
+  },
+  {
+    title: '⑩ 边界：孤点 / 自环 / 重边 / 互环 / 空种子',
+    demoId: 'reach-cases',
+    body:
+      '种子 x、iso、p：重边 x→y 不增加重数，自环与 p↔q 被集合吸收，孤点 iso 只有零步 (iso,iso)。把种子来源卡改绑到空表 se 可验证空种子结果为 0 行。',
+  },
+  {
+    title: '⑪ 512 链 + 128 源：两种组织的真实账',
+    demoId: 'reach-chain',
+    body:
+      '卡片先只问源 0；递归面板剧本对同一请求序列跑“逐源遍历”和“全闭包后取源行”，记录边访问、闭包合并、关系驻留、见证恢复。点“追加稠密跨边”真实改表后复测；两组织集合始终一致。',
+  },
+  {
+    title: '⑫ 递归结果回流筛选/连接',
+    demoId: 'reach-derived',
+    body:
+      'reach.source / reach.node 是固定身份的只读派生列；WHERE reach.node = c 后再与节点表按 reach.node = nodes.id 内连，得到 c/target。改请求只改递归卡，不编辑原边。',
+  },
 ];
 
 interface Props {

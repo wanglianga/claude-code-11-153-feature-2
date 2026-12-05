@@ -12,6 +12,7 @@ import { Expr, exprLabel, exprType, isBooleanExpr, ExprError, evalCell } from '.
 import { ColType } from './values';
 import { BaseTable, baseSchema } from './table';
 import { BagRow, ColumnSpec, Relation } from './schema';
+import type { ReachRequest, ReachStrategy } from './reach';
 
 export type NodeId = string;
 
@@ -54,7 +55,32 @@ export interface JoinNode {
   rightAlias: string;
 }
 
-export type PlanNode = SourceNode | FilterNode | ProjectNode | JoinNode;
+/**
+ * Positive recursive reachability card. `edge` feeds a relation whose two
+ * chosen columns are non-NULL same-type vertices; `seed` feeds the source
+ * table. `requests` is the current question (a request only — it never edits
+ * the seed/edge tables); an empty list means "ask every seed row".
+ */
+export interface ReachNode {
+  id: NodeId;
+  kind: 'reach';
+  /** Edge relation node (two vertex columns). */
+  edge: NodeId | null;
+  /** Seed/source relation node (one source column). */
+  seed: NodeId | null;
+  /** ColumnSpec.key of the edge "from" vertex column. */
+  edgeFromCol: string;
+  /** ColumnSpec.key of the edge "to" vertex column. */
+  edgeToCol: string;
+  /** ColumnSpec.key of the seed source column. */
+  seedCol: string;
+  /** Physical organization: per-source traversal vs full closure then project. */
+  strategy: ReachStrategy;
+  /** Explicit requested sources; empty = all distinct seed-column values. */
+  requests: ReachRequest[];
+}
+
+export type PlanNode = SourceNode | FilterNode | ProjectNode | JoinNode | ReachNode;
 
 export interface Plan {
   nodes: PlanNode[];
@@ -66,6 +92,7 @@ export const nodeKindLabel: Record<PlanNode['kind'], string> = {
   filter: '筛选 σ',
   project: '投影 π',
   join: '连接 ⋈',
+  reach: '正递归可达 R*',
 };
 
 export function nodeTitle(node: PlanNode, tables: BaseTable[]): string {
@@ -80,6 +107,8 @@ export function nodeTitle(node: PlanNode, tables: BaseTable[]): string {
       return '投影 π';
     case 'join':
       return node.joinKind === 'left' ? '左外连接 ⟕' : '内连接 ⋈';
+    case 'reach':
+      return '正递归可达（去重并 + 见证）';
   }
 }
 
@@ -93,16 +122,18 @@ export interface NodeInfo {
   consumers: NodeId[];
 }
 
-export type InputPort = 'in' | 'left' | 'right';
+export type InputPort = 'in' | 'left' | 'right' | 'edge' | 'seed';
 
 export function inputPorts(node: PlanNode): InputPort[] {
   if (node.kind === 'join') return ['left', 'right'];
+  if (node.kind === 'reach') return ['edge', 'seed'];
   if (node.kind === 'filter' || node.kind === 'project') return ['in'];
   return [];
 }
 
 export function getInput(node: PlanNode, port: InputPort): NodeId | null {
   if (node.kind === 'join') return port === 'left' ? node.left : port === 'right' ? node.right : null;
+  if (node.kind === 'reach') return port === 'edge' ? node.edge : port === 'seed' ? node.seed : null;
   if (node.kind === 'filter' || node.kind === 'project') return port === 'in' ? node.input : null;
   return null;
 }
@@ -111,6 +142,11 @@ export function setInput(node: PlanNode, port: InputPort, value: NodeId | null):
   if (node.kind === 'join') {
     if (port === 'left') return { ...node, left: value };
     if (port === 'right') return { ...node, right: value };
+    return node;
+  }
+  if (node.kind === 'reach') {
+    if (port === 'edge') return { ...node, edge: value };
+    if (port === 'seed') return { ...node, seed: value };
     return node;
   }
   if (node.kind === 'filter' || node.kind === 'project') {
@@ -270,7 +306,7 @@ export function compilePlan(tables: BaseTable[], plan: Plan): Map<NodeId, NodeIn
         // Preserve bag multiplicity: each input row maps to exactly one output.
         schema = cols;
       }
-    } else {
+    } else if (node.kind === 'join') {
       const left = schemaOf(node.left);
       const right = schemaOf(node.right);
       inputSchemas.push({ port: 'left', schema: left }, { port: 'right', schema: right });
@@ -294,6 +330,48 @@ export function compilePlan(tables: BaseTable[], plan: Plan): Map<NodeId, NodeIn
         const sideCols = joinSideColumns(node, left, right);
         schema = [...sideCols.left, ...sideCols.right];
       }
+    } else if (node.kind === 'reach') {
+      const edge = schemaOf(node.edge);
+      const seed = schemaOf(node.seed);
+      inputSchemas.push({ port: 'edge', schema: edge }, { port: 'seed', schema: seed });
+      if (!node.edge) errors.push('边表输入未连接');
+      if (!node.seed) errors.push('种子表输入未连接');
+      if (node.edge && !edge && !cyclic) errors.push('边表输入无效');
+      if (node.seed && !seed && !cyclic) errors.push('种子输入无效');
+      let edgeFrom: ColumnSpec | undefined;
+      let edgeTo: ColumnSpec | undefined;
+      let seedCol: ColumnSpec | undefined;
+      if (edge) {
+        edgeFrom = edge.find((c) => c.key === node.edgeFromCol);
+        edgeTo = edge.find((c) => c.key === node.edgeToCol);
+        if (!node.edgeFromCol) errors.push('未选择边表起点列（from）');
+        else if (!edgeFrom) errors.push(`边表起点列引用无效: ${node.edgeFromCol}`);
+        if (!node.edgeToCol) errors.push('未选择边表终点列（to）');
+        else if (!edgeTo) errors.push(`边表终点列引用无效: ${node.edgeToCol}`);
+        if (edgeFrom && edgeTo && edgeFrom.key === edgeTo.key) {
+          errors.push('边表两列必须是两个不同的列');
+        }
+        if (edgeFrom && edgeTo && edgeFrom.type !== edgeTo.type) {
+          errors.push(`边表两列类型不同: ${edgeFrom.type} vs ${edgeTo.type}（顶点必须同型）`);
+        }
+      }
+      if (seed) {
+        seedCol = seed.find((c) => c.key === node.seedCol);
+        if (!node.seedCol) errors.push('未选择种子来源列');
+        else if (!seedCol) errors.push(`种子列引用无效: ${node.seedCol}`);
+        if (edgeFrom && seedCol && edgeFrom.type !== seedCol.type) {
+          errors.push(`种子列类型 ${seedCol.type} 与边表顶点类型 ${edgeFrom.type} 不同（不做隐式转换）`);
+        }
+      }
+      // Fixed output identity: the derived relation always exposes
+      // reach.source / reach.node with node ids of the same vertex type. The
+      // `node` column is a derived reachability endpoint, NOT the edge table's
+      // own `to` column identity (different key/owner/provenance).
+      const vertexType: ColType = edgeFrom?.type ?? seedCol?.type ?? 'int';
+      schema = [
+        { key: `${node.id}#source`, name: 'reach.source', owner: 'reach', base: 'source', type: vertexType },
+        { key: `${node.id}#node`, name: 'reach.node', owner: 'reach', base: 'node', type: vertexType },
+      ];
     }
 
     const ownConsumers = consumers.get(node.id) ?? [];
@@ -450,6 +528,16 @@ export function describeNode(node: PlanNode, infos: Map<NodeId, NodeInfo>, table
           ? ` · 别名 ${node.leftAlias || '（原）'} / ${node.rightAlias || '（原）'}`
           : '';
       return `${node.joinKind === 'left' ? 'LEFT' : 'INNER'} ON ${parts.join(' AND ') || '（未设键）'} · ${strat}${aliases}`;
+    }
+    case 'reach': {
+      const edgeSchema = infos.get(node.id)?.inputSchemas.find((s) => s.port === 'edge')?.schema ?? [];
+      const seedSchema = infos.get(node.id)?.inputSchemas.find((s) => s.port === 'seed')?.schema ?? [];
+      const fromName = edgeSchema.find((c) => c.key === node.edgeFromCol)?.name ?? '?';
+      const toName = edgeSchema.find((c) => c.key === node.edgeToCol)?.name ?? '?';
+      const seedName = seedSchema.find((c) => c.key === node.seedCol)?.name ?? '?';
+      const org = node.strategy === 'closure' ? '全闭包后取源行' : '逐源遍历';
+      const ask = node.requests.length ? `请求 ${node.requests.length} 源` : '请求=种子表全部';
+      return `边 ${fromName} → ${toName} · 种子 ${seedName} · ${org} · ${ask}`;
     }
   }
 }

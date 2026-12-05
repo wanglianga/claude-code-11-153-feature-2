@@ -6,10 +6,12 @@
 
 import { useState } from 'react';
 import { Expr } from '../engine/expr';
-import { JoinKind, JoinStrategy, PlanNode, getInput } from '../engine/plan';
+import { InputPort, JoinKind, JoinStrategy, PlanNode, ReachNode, getInput } from '../engine/plan';
 import { AppState } from '../state/store';
 import { ExprEditor, wrapExpr } from './ExprEditor';
 import TruthTable from './TruthTable';
+import InputLinks from './InputLinks';
+import ReachEditor from './ReachEditor';
 
 interface Props {
   state: AppState;
@@ -17,7 +19,7 @@ interface Props {
   onRoot: () => void;
   onRemove: () => void;
   onUpdate: (next: PlanNode) => void;
-  onDisconnect: (port: 'in' | 'left' | 'right') => void;
+  onDisconnect: (port: InputPort) => void;
 }
 
 export default function CardEditor({ state, node, onRoot, onRemove, onUpdate, onDisconnect }: Props) {
@@ -137,6 +139,19 @@ export default function CardEditor({ state, node, onRoot, onRemove, onUpdate, on
         )}
         {info?.error && <div className="banner error">{info.error}</div>}
       </div>
+    );
+  }
+
+  if (node.kind === 'reach') {
+    return (
+      <ReachEditor
+        state={state}
+        node={node as ReachNode}
+        onRoot={onRoot}
+        onRemove={onRemove}
+        onUpdate={(next) => onUpdate(next)}
+        onDisconnect={onDisconnect}
+      />
     );
   }
 
@@ -260,40 +275,6 @@ export default function CardEditor({ state, node, onRoot, onRemove, onUpdate, on
         </div>
       )}
       {info?.error && <div className="banner error">{info.error}</div>}
-    </div>
-  );
-}
-
-function InputLinks({
-  node,
-  ports,
-  onDisconnect,
-}: {
-  node: PlanNode;
-  ports: Array<'in' | 'left' | 'right'>;
-  onDisconnect: (port: 'in' | 'left' | 'right') => void;
-}) {
-  const src = (p: 'in' | 'left' | 'right') => getInput(node, p);
-  return (
-    <div className="input-links">
-      {ports.map((p) => {
-        const from = src(p);
-        return (
-          <span key={p} className="input-link">
-            <span className="hint">{p === 'in' ? '输入' : p === 'left' ? '左侧' : '右侧'}：</span>
-            {from ? (
-              <>
-                <span className="mono">{from}</span>
-                <button className="mini danger" onClick={() => onDisconnect(p)} title="断开这条输入连线">
-                  断开
-                </button>
-              </>
-            ) : (
-              <span className="hint">未连接</span>
-            )}
-          </span>
-        );
-      })}
     </div>
   );
 }

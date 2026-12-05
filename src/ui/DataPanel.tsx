@@ -12,17 +12,23 @@ import { cellLabel } from '../engine/values';
 
 interface Props {
   state: AppState;
+  /** Edge-hop locate request from the reach witness trace. */
+  highlight?: AppState['dataHighlight'];
   onTable: (next: BaseTable) => void;
   onAddTable: () => void;
 }
 
-export default function DataPanel({ state, onTable, onAddTable }: Props) {
+export default function DataPanel({ state, highlight, onTable, onAddTable }: Props) {
   const [active, setActive] = useState<string>(state.tables[0]?.id ?? '');
   useEffect(() => {
     // If the active table disappeared (e.g. a demo load replaced tables), fall
     // back to the first available table.
     if (!state.tables.some((t) => t.id === active)) setActive(state.tables[0]?.id ?? '');
   }, [state.tables, active]);
+  // A witness hop asks to inspect a specific edge row: switch to its table tab.
+  useEffect(() => {
+    if (highlight && state.tables.some((t) => t.id === highlight.tableId)) setActive(highlight.tableId);
+  }, [highlight, state.tables]);
   const table = state.tables.find((t) => t.id === active) ?? state.tables[0];
 
   if (!table) {
@@ -49,7 +55,12 @@ export default function DataPanel({ state, onTable, onAddTable }: Props) {
           + 表
         </button>
       </div>
-      <TableEditor table={table} onChange={onTable} />
+      <TableEditor
+        table={table}
+        onChange={onTable}
+        highlightRid={highlight && highlight.tableId === table.id ? highlight.rid : null}
+        highlightNonce={highlight?.nonce ?? 0}
+      />
       <div className="base-preview">
         <h4>该表当前来源行（按稳定 id）</h4>
         <div className="hint">

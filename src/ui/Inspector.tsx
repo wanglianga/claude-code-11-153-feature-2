@@ -13,6 +13,7 @@ import { BagRow } from '../engine/schema';
 import { fmtInt, fmtMs } from './util';
 import { AppState } from '../state/store';
 import { resolveSides } from './provenance';
+import { ReachRowWitness } from './ReachPanel';
 
 interface RowInspectorProps {
   result: ExecResult;
@@ -58,7 +59,8 @@ export function RowInspector({ result, rowIndex, row }: RowInspectorProps) {
           ))}
         </div>
       )}
-      <div className="hint">按行追溯：展开到产生它的两侧来源行（含来源表与稳定行 id）。</div>
+      <ReachRowWitness result={result} row={row} />
+      <div className="hint">按行追溯：展开到产生它的两侧来源行（含来源表与稳定行 id）；递归可达行则逐跳展开真实边见证。</div>
       <TraceView node={trace} depth={0} />
     </div>
   );
@@ -109,6 +111,7 @@ export function EdgeInspector({ state, result: shown }: EdgeInspectorProps) {
   const portLabel = edge.port === 'left' ? '左侧输入' : edge.port === 'right' ? '右侧输入' : '输入';
   const fromNodeId = (() => {
     if (node.kind === 'join') return edge.port === 'left' ? node.left : node.right;
+    if (node.kind === 'reach') return edge.port === 'edge' ? node.edge : edge.port === 'seed' ? node.seed : null;
     if (node.kind === 'filter' || node.kind === 'project') return node.input;
     return null;
   })();
@@ -117,7 +120,9 @@ export function EdgeInspector({ state, result: shown }: EdgeInspectorProps) {
       ? info?.inputSchemas.find((s) => s.port === 'left')?.schema
       : edge.port === 'right'
         ? info?.inputSchemas.find((s) => s.port === 'right')?.schema
-        : info?.inputSchemas.find((s) => s.port === 'in')?.schema;
+        : edge.port === 'edge' || edge.port === 'seed'
+          ? info?.inputSchemas.find((s) => s.port === edge.port)?.schema
+          : info?.inputSchemas.find((s) => s.port === 'in')?.schema;
 
   return (
     <div className="panel">
@@ -153,6 +158,45 @@ export function EdgeInspector({ state, result: shown }: EdgeInspectorProps) {
           <span className="stat-value">{fmtInt(m?.residentPeak ?? 0)}</span>
         </div>
       </div>
+      {m?.reach && (
+        <div className="reach-edge-stats">
+          <h5>递归可达计数器（本卡真实工作）</h5>
+          <div className="stat-strip">
+            <div className="stat">
+              <span className="stat-label">边访问</span>
+              <span className="stat-value">{fmtInt(m.reach.edgeVisits)}</span>
+            </div>
+            <div className="stat">
+              <span className="stat-label">合并尝试 / 重复吸收</span>
+              <span className="stat-value">
+                {fmtInt(m.reach.mergeAttempts)} / {fmtInt(m.reach.mergeDuplicates)}
+              </span>
+            </div>
+            <div className="stat">
+              <span className="stat-label">去重关系（种子/派生）</span>
+              <span className="stat-value">
+                {fmtInt(m.reach.newRelations)}（{fmtInt(m.reach.seedFacts)}/{fmtInt(m.reach.derivedFacts)}）
+              </span>
+            </div>
+            <div className="stat">
+              <span className="stat-label">峰值驻留 / 见证链接</span>
+              <span className="stat-value">
+                {fmtInt(m.reach.residentPeak)} / {fmtInt(m.reach.witnessLinksResident)}
+              </span>
+            </div>
+            <div className="stat">
+              <span className="stat-label">轮数 / 重边行</span>
+              <span className="stat-value">
+                {fmtInt(m.reach.rounds)} / {fmtInt(m.reach.duplicateEdgeRows)}
+              </span>
+            </div>
+            <div className="stat">
+              <span className="stat-label">耗时</span>
+              <span className="stat-value">{fmtMs(m.reach.elapsedMs)}</span>
+            </div>
+          </div>
+        </div>
+      )}
       {m && (
         <div className="phase-strip">
           <div className="phase">

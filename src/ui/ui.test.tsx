@@ -1,5 +1,5 @@
-import { beforeAll, describe, expect, it } from 'vitest';
-import { render, screen, fireEvent, within } from '@testing-library/react';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { render, screen, fireEvent, within, cleanup } from '@testing-library/react';
 import 'fake-indexeddb/auto';
 import { initStore, getState, getActions, runFullNow } from '../state/store';
 import App from '../App';
@@ -17,6 +17,12 @@ beforeAll(() => {
   (globalThis as unknown as { ResizeObserver: unknown }).ResizeObserver = RO;
   initStore();
 });
+
+// The file renders one persistent <App/> across tests; unmount it after the
+// file so React's scheduler does not fire a jsdom-teardown callback and raise
+// the pre-existing "window is not defined" uncaught exception (which made
+// `vitest run` exit non-zero despite all tests passing).
+afterAll(() => cleanup());
 
 function boot() {
   initStore();

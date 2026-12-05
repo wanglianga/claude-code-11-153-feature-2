@@ -23,6 +23,17 @@ export interface ColumnSpec {
 
 export type RowId = number;
 
+/** Lightweight pointer from an emitted reachability row to its proof fact. */
+export interface ReachRowRef {
+  /** ReachFact.key (`sourceKey nodeKey`). */
+  factKey: string;
+  sourceKey: string;
+  nodeKey: string;
+  hops: number;
+  round: number;
+  seed: boolean;
+}
+
 export interface BaseRef {
   tableId: string;
   rid: RowId;
@@ -41,6 +52,8 @@ export interface BagRow {
   up?: BagRow;
   /** Set on join rows: the exact input rows used, or null for padding. */
   parents?: { l: BagRow | null; r: BagRow | null };
+  /** Set on positive-reachability rows: pointer to the recursive proof fact. */
+  reach?: ReachRowRef;
 }
 
 export interface Relation {

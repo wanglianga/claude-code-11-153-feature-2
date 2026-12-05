@@ -81,9 +81,28 @@ export default function Toolbox(props: ToolboxProps) {
           >
             <span className="tool-icon">⋈</span> 连接
           </button>
+          <button
+            onClick={() =>
+              props.onAdd({
+                id: newId('rc'),
+                kind: 'reach',
+                edge: null,
+                seed: null,
+                edgeFromCol: '',
+                edgeToCol: '',
+                seedCol: '',
+                strategy: 'walk',
+                requests: [],
+              })
+            }
+            title="正递归可达：边表两列非 NULL 同型顶点 + 种子表；去重并定点，带真实边见证"
+          >
+            <span className="tool-icon">R*</span> 递归可达
+          </button>
         </div>
         <div className="hint">
           添加后用卡片右侧的“出”按钮拉线到目标输入口；连线形成环或重复占用输出会被拒绝。
+          递归可达卡内部允许<strong>数据图</strong>成环（环不会产生无穷行，集合去重收敛），但计划 DAG 仍不能成环。
         </div>
       </section>
 

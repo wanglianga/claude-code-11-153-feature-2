@@ -35,6 +35,11 @@ import {
   planStatus,
 } from './plan';
 import { NodeMetrics, PlanMetrics, newMetrics } from './metrics';
+import {
+  evaluateReach,
+  ReachReport,
+  ReachFact,
+} from './reach';
 
 export const NODE_SAMPLE_CAP = 400;
 export const ROOT_SAMPLE_CAP = 25000;
@@ -72,6 +77,8 @@ export interface ExecResult {
   nodes: Record<NodeId, NodeResult>;
   /** Per-port inputs the executed join cards actually pulled, from the run. */
   edgeInputs: Record<NodeId, Partial<Record<InputPort, PortSample>>>;
+  /** Full positive-reachability reports keyed by reach card id (complete even under peek). */
+  reachReports: Record<NodeId, ReachReport>;
   /** Schema of the executed root (empty when the plan is invalid). */
   rootSchema: ColumnSpec[];
   error: string | null;
@@ -129,6 +136,8 @@ class Executor {
   rowsSample: Record<NodeId, BagRow[]> = {};
   rowsSampleTruncated: Record<NodeId, boolean> = {};
   inputSamples: Record<NodeId, Partial<Record<InputPort, PortSample>>> = {};
+  /** Complete reach reports computed by reach cards during this run. */
+  reachReports: Record<NodeId, ReachReport> = {};
   cursorCalls: Record<NodeId, number> = {};
   residentSum = 0;
   maxResident = 0;
@@ -243,6 +252,8 @@ class Executor {
       yield* this.runFilter(nodeId, node, info!, instance, m);
     } else if (node.kind === 'project') {
       yield* this.runProject(nodeId, node, info!, instance, m);
+    } else if (node.kind === 'reach') {
+      yield* this.runReach(nodeId, node, info!, instance, m);
     } else {
       yield* this.runJoin(nodeId, node, info!, instance, m);
     }
@@ -326,6 +337,92 @@ class Executor {
       };
       this.emit(nodeId, instance, out, 0);
       yield out;
+    }
+  }
+
+  /**
+   * Positive recursive reachability. The whole fixed point is computed up
+   * front (the report — rounds, facts, parent witnesses and counters — is
+   * stored on the executor even if a peek stops row pulling early), then the
+   * deduped (source, node) facts are yielded as ordinary read-only rows whose
+   * `reach` pointer lets the UI recover the real edge-by-edge witness.
+   */
+  private *runReach(
+    nodeId: NodeId,
+    node: Extract<PlanNode, { kind: 'reach' }>,
+    info: NodeInfo,
+    instance: number,
+    m: NodeMetrics,
+  ): Generator<BagRow, void, unknown> {
+    const edgeId = node.edge;
+    const seedId = node.seed;
+    if (!edgeId || !seedId) throw new Error('递归可达卡需要连接边表与种子表');
+    const edgeSchema = this.compiled.get(edgeId)?.schema ?? [];
+    const seedSchema = this.compiled.get(seedId)?.schema ?? [];
+    const fromIdx = edgeSchema.findIndex((c) => c.key === node.edgeFromCol);
+    const toIdx = edgeSchema.findIndex((c) => c.key === node.edgeToCol);
+    const seedIdx = seedSchema.findIndex((c) => c.key === node.seedCol);
+    if (fromIdx < 0 || toIdx < 0) throw new Error('递归可达卡的边表列无效');
+    if (seedIdx < 0) throw new Error('递归可达卡的种子列无效');
+    const edgeType = edgeSchema[fromIdx]?.type ?? 'int';
+    const seedType = seedSchema[seedIdx]?.type ?? edgeType;
+
+    // Materialize both inputs through the ordinary cursors so derived edge /
+    // seed relations (filter/project output) work exactly like base tables.
+    const rawEdges: Array<{ rowRid: number; base?: BagRow['base']; from: Cell; to: Cell }> = [];
+    for (const row of this.cursor(edgeId)) {
+      this.pull(nodeId, 'edge', row);
+      rawEdges.push({
+        rowRid: row.rid,
+        base: row.base,
+        from: row.values[fromIdx] ?? NULL_CELL,
+        to: row.values[toIdx] ?? NULL_CELL,
+      });
+    }
+    const rawSeeds: Array<{ rowRid: number; base?: BagRow['base']; cell: Cell }> = [];
+    for (const row of this.cursor(seedId)) {
+      this.pull(nodeId, 'seed', row);
+      rawSeeds.push({ rowRid: row.rid, base: row.base, cell: row.values[seedIdx] ?? NULL_CELL });
+    }
+
+    const outcome = evaluateReach({
+      edgeType,
+      seedType,
+      edges: rawEdges,
+      seeds: rawSeeds,
+      requests: node.requests,
+      strategy: node.strategy,
+    });
+    if (!outcome.ok) throw new Error(outcome.error);
+
+    this.reachReports[nodeId] = outcome;
+    m.reach = outcome.counters;
+    // The fixed-point work is complete before the first row is yielded; report
+    // it honestly as the pre-first-output work for this card.
+    m.arrivalWork = outcome.counters.edgeVisits;
+    m.arrivalMs = this.now();
+    m.firstOutWork = outcome.counters.edgeVisits;
+    m.firstOutMs = this.now();
+    // The fact/witness space stays referenced by the returned report, so charge
+    // its peak resident relations like the join buffers' residency counters.
+    this.resident(nodeId, outcome.counters.residentPeak);
+
+    for (const fact of outcome.resultFacts) {
+      const row: BagRow = {
+        rid: this.ridCounter++,
+        values: [{ ...fact.source.cell }, { ...fact.node.cell }],
+        producer: nodeId,
+        reach: {
+          factKey: fact.key,
+          sourceKey: fact.source.key,
+          nodeKey: fact.node.key,
+          hops: fact.hops,
+          round: fact.round,
+          seed: fact.seed,
+        },
+      };
+      this.emit(nodeId, instance, row, 0);
+      yield row;
     }
   }
 
@@ -494,6 +591,7 @@ export function executePlan(
     totalRows: null,
     elapsedMs: 0,
     perNode: {},
+    reach: null,
   });
 
   const buildNodes = (): Record<NodeId, NodeResult> => {
@@ -528,6 +626,7 @@ export function executePlan(
       metrics: { ...emptyMetrics(), elapsedMs: finishedAt - startedAt },
       nodes: buildNodes(),
       edgeInputs: {},
+      reachReports: {},
       rootSchema: [],
       error: status.ok ? '没有输出卡片' : status.error,
       limit,
@@ -583,6 +682,7 @@ export function executePlan(
     totalRows: complete ? emitted : null,
     elapsedMs: performance.now() - startedAt,
     perNode: ex.metricsById,
+    reach: null,
   };
   for (const n of plan.nodes) {
     const m = ex.metricsById[n.id];
@@ -590,6 +690,43 @@ export function executePlan(
     metrics.hashBuilds += m.hashBuilds;
     metrics.bucketProbes += m.bucketProbes;
     metrics.nullKeySkipped += m.nullKeySkipped;
+  }
+  // Reach counters: prefer the root reach card's own report; otherwise sum any
+  // reach cards in the executed plan (each card run is an independent compute).
+  const rootReach = rootId ? ex.reachReports[rootId] : undefined;
+  if (rootReach) {
+    metrics.reach = rootReach.counters;
+  } else {
+    const reachCounters = plan.nodes
+      .map((n) => ex.reachReports[n.id]?.counters)
+      .filter((c): c is NonNullable<typeof c> => Boolean(c));
+    if (reachCounters.length) {
+      metrics.reach = reachCounters.reduce(
+        (acc, c) => ({
+          edgeRows: acc.edgeRows + c.edgeRows,
+          duplicateEdgeRows: acc.duplicateEdgeRows + c.duplicateEdgeRows,
+          nullSeedSkipped: acc.nullSeedSkipped + c.nullSeedSkipped,
+          edgeVisits: acc.edgeVisits + c.edgeVisits,
+          mergeAttempts: acc.mergeAttempts + c.mergeAttempts,
+          mergeDuplicates: acc.mergeDuplicates + c.mergeDuplicates,
+          newRelations: acc.newRelations + c.newRelations,
+          seedFacts: acc.seedFacts + c.seedFacts,
+          derivedFacts: acc.derivedFacts + c.derivedFacts,
+          rounds: Math.max(acc.rounds, c.rounds),
+          residentPeak: Math.max(acc.residentPeak, c.residentPeak),
+          witnessLinksResident: acc.witnessLinksResident + c.witnessLinksResident,
+          witnessChainsRecovered: acc.witnessChainsRecovered + c.witnessChainsRecovered,
+          witnessHopsRecovered: acc.witnessHopsRecovered + c.witnessHopsRecovered,
+          elapsedMs: acc.elapsedMs + c.elapsedMs,
+        }),
+        {
+          edgeRows: 0, duplicateEdgeRows: 0, nullSeedSkipped: 0, edgeVisits: 0,
+          mergeAttempts: 0, mergeDuplicates: 0, newRelations: 0, seedFacts: 0,
+          derivedFacts: 0, rounds: 0, residentPeak: 0, witnessLinksResident: 0,
+          witnessChainsRecovered: 0, witnessHopsRecovered: 0, elapsedMs: 0,
+        },
+      );
+    }
   }
 
   const finishedAt = performance.now();
@@ -605,6 +742,7 @@ export function executePlan(
     metrics,
     nodes: buildNodes(),
     edgeInputs: ex.inputSamples,
+    reachReports: ex.reachReports,
     rootSchema: compiled.get(rootId)?.schema ?? [],
     error,
     limit,

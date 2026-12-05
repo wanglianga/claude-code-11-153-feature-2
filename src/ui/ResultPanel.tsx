@@ -8,6 +8,7 @@ import { useEffect, useRef, useState } from 'react';
 import { AppState } from '../state/store';
 import ResultGrid from './ResultGrid';
 import { EdgeInspector, RowInspector } from './Inspector';
+import ReachPanel from './ReachPanel';
 import { fmtInt, fmtMs } from './util';
 
 interface Props {
@@ -15,9 +16,20 @@ interface Props {
   onSelectRow: (index: number | null) => void;
   onRunFull: () => void;
   onPreview: (limit: number) => void;
+  onLocateEdge: (tableId: string, rid: number) => void;
+  onDeleteEdge: (tableId: string, rid: number) => void;
+  onAddDenseEdges: () => void;
 }
 
-export default function ResultPanel({ state, onSelectRow, onRunFull, onPreview }: Props) {
+export default function ResultPanel({
+  state,
+  onSelectRow,
+  onRunFull,
+  onPreview,
+  onLocateEdge,
+  onDeleteEdge,
+  onAddDenseEdges,
+}: Props) {
   const [previewN, setPreviewN] = useState(20);
   const [showPeek, setShowPeek] = useState(false);
   // When no full run exists we can only show the peek. Otherwise let the
@@ -45,6 +57,9 @@ export default function ResultPanel({ state, onSelectRow, onRunFull, onPreview }
   // more rows may still be produced downstream of the stop point.
   const totalText = complete ? fmtInt(result.totalRows) : '未定';
   const truncated = result.rowsTruncated;
+  const rootNode = state.plan.rootId ? state.plan.nodes.find((n) => n.id === state.plan.rootId) ?? null : null;
+  const isReachRoot = rootNode?.kind === 'reach';
+  const reachCounters = isReachRoot ? result.metrics.reach ?? null : null;
 
   return (
     <div className="result-panel">
@@ -73,14 +88,33 @@ export default function ResultPanel({ state, onSelectRow, onRunFull, onPreview }
             <span className="stat-label">已展示</span>
             <span className="stat-value">{fmtInt(result.rows.length)}</span>
           </div>
-          <div className="stat">
-            <span className="stat-label">比较</span>
-            <span className="stat-value">{fmtInt(result.metrics.comparisons)}</span>
-          </div>
-          <div className="stat">
-            <span className="stat-label">首批产出</span>
-            <span className="stat-value">{fmtMs(result.metrics.firstOutMs)}</span>
-          </div>
+          {isReachRoot ? (
+            <>
+              <div className="stat">
+                <span className="stat-label">边访问</span>
+                <span className="stat-value">{fmtInt(reachCounters?.edgeVisits ?? 0)}</span>
+              </div>
+              <div className="stat">
+                <span className="stat-label">去重新关系</span>
+                <span className="stat-value">{fmtInt(reachCounters?.newRelations ?? 0)}</span>
+              </div>
+              <div className="stat">
+                <span className="stat-label">定点轮数</span>
+                <span className="stat-value">{fmtInt(reachCounters?.rounds ?? 0)}</span>
+              </div>
+            </>
+          ) : (
+            <>
+              <div className="stat">
+                <span className="stat-label">比较</span>
+                <span className="stat-value">{fmtInt(result.metrics.comparisons)}</span>
+              </div>
+              <div className="stat">
+                <span className="stat-label">首批产出</span>
+                <span className="stat-value">{fmtMs(result.metrics.firstOutMs)}</span>
+              </div>
+            </>
+          )}
         </div>
         {state.full == null && (
           <div className="result-actions">
@@ -124,7 +158,20 @@ export default function ResultPanel({ state, onSelectRow, onRunFull, onPreview }
         emptyText={complete ? '查询结果为空（0 行）' : '尚未产出任何行'}
       />
 
-      {row && state.selectedRow != null ? (
+      {state.selectedEdge ? (
+        <EdgeInspector state={state} result={result} />
+      ) : isReachRoot && rootNode ? (
+        <ReachPanel
+          key={rootNode.id}
+          state={state}
+          result={result}
+          selectedRow={row}
+          onSelectRow={onSelectRow}
+          onLocateEdge={onLocateEdge}
+          onDeleteEdge={onDeleteEdge}
+          onAddDenseEdges={onAddDenseEdges}
+        />
+      ) : row && state.selectedRow != null ? (
         <RowInspector result={result} rowIndex={state.selectedRow} row={row} />
       ) : (
         <EdgeInspector state={state} result={result} />

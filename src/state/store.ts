@@ -21,6 +21,8 @@ import {
 import { ExecResult, executePlan } from '../engine/executor';
 import { DemoBundle, CardPos, allDemos } from '../data/demos';
 import { SavedExercise, newExerciseId } from './db';
+import { clearReachDisplayTracker } from '../engine/reach';
+import { deleteBaseRow } from '../engine/table';
 
 export type RightTab = 'result' | 'data' | 'walk';
 
@@ -36,8 +38,10 @@ export interface AppState {
   peekN: number;
   compiled: Map<NodeId, NodeInfo>;
   selectedNode: NodeId | null;
-  selectedEdge: { nodeId: NodeId; port: 'left' | 'right' | 'in' } | null;
+  selectedEdge: { nodeId: NodeId; port: InputPort } | null;
   selectedRow: number | null;
+  /** Request to highlight/scroll a base-table row in the data tab (edge hop). */
+  dataHighlight: { tableId: string; rid: number; nonce: number } | null;
   exerciseId: string;
   exerciseName: string;
   dirty: boolean;
@@ -66,7 +70,7 @@ export interface AppActions {
   selectEdge(edge: AppState['selectedEdge']): void;
   selectRow(index: number | null): void;
   setRoot(nodeId: NodeId): void;
-  tryConnect(from: NodeId, target: NodeId, port: 'left' | 'right' | 'in'): void;
+  tryConnect(from: NodeId, target: NodeId, port: InputPort): void;
   startConnect(from: NodeId): void;
   cancelConnect(): void;
   updateNode(nodeId: NodeId, patch: (node: Plan['nodes'][number]) => Plan['nodes'][number]): void;
@@ -81,6 +85,10 @@ export interface AppActions {
   setJoinStrategy(nodeId: NodeId): void;
   setRightTab(tab: RightTab): void;
   addTable(table: BaseTable): void;
+  /** Switch to the data tab and highlight one stable base row (an edge hop). */
+  highlightData(tableId: string, rid: number): void;
+  /** Delete one base-table row by stable id (used by the diamond delete exercise). */
+  deleteTableRow(tableId: string, rid: number): void;
 }
 
 let listeners = new Set<() => void>();
@@ -166,6 +174,7 @@ function initial(): AppState {
     selectedNode: bundle.plan.rootId,
     selectedEdge: null,
     selectedRow: null,
+    dataHighlight: null,
     exerciseId: '',
     exerciseName: bundle.title,
     dirty: true,
@@ -204,6 +213,7 @@ function createActions(): AppActions {
   return {
     replaceBundle(b) {
       try {
+        clearReachDisplayTracker();
         const tables = b.tables;
         set({
           tables,
@@ -212,6 +222,7 @@ function createActions(): AppActions {
           selectedNode: b.plan.rootId,
           selectedEdge: null,
           selectedRow: null,
+          dataHighlight: null,
           exerciseId: '',
           exerciseName: b.title,
           dirty: true,
@@ -225,6 +236,7 @@ function createActions(): AppActions {
     },
     loadExercise(ex) {
       try {
+        clearReachDisplayTracker();
         set({
           tables: ex.tables,
           plan: ex.plan,
@@ -232,6 +244,7 @@ function createActions(): AppActions {
           selectedNode: ex.plan.rootId,
           selectedEdge: null,
           selectedRow: null,
+          dataHighlight: null,
           exerciseId: ex.id,
           exerciseName: ex.name,
           dirty: false,
@@ -282,6 +295,13 @@ function createActions(): AppActions {
             ...n,
             left: n.left === nodeId ? null : n.left,
             right: n.right === nodeId ? null : n.right,
+          };
+        }
+        if (n.kind === 'reach') {
+          return {
+            ...n,
+            edge: n.edge === nodeId ? null : n.edge,
+            seed: n.seed === nodeId ? null : n.seed,
           };
         }
         if (n.kind === 'filter' || n.kind === 'project') {
@@ -376,6 +396,19 @@ function createActions(): AppActions {
       const tables = [...state.tables, table];
       set({ tables, dirty: true, ...runAll(state.plan, tables, state.peekN) });
     },
+    highlightData(tableId, rid) {
+      set({ rightTab: 'data', dataHighlight: { tableId, rid, nonce: Date.now() } });
+    },
+    deleteTableRow(tableId, rid) {
+      const tables = state.tables.map((t) => (t.id === tableId ? deleteBaseRow(t, rid) : t));
+      set({
+        tables,
+        dirty: true,
+        dataHighlight: null,
+        message: `已删除边/数据行 ${tableId} #${rid}：递归可达已重核，失去见证的关系会改走其他路径或消失`,
+        ...runAll(state.plan, tables, state.peekN),
+      });
+    },
     setJoinStrategy(nodeId) {
       const nodes: PlanNode[] = state.plan.nodes.map((n): PlanNode => {
         if (n.id !== nodeId || n.kind !== 'join') return n;
@@ -426,7 +459,7 @@ export function currentExercise(name?: string): SavedExercise {
   };
 }
 
-export function canConnectPorts(node: Plan['nodes'][number]): Array<'left' | 'right' | 'in'> {
+export function canConnectPorts(node: Plan['nodes'][number]): InputPort[] {
   return inputPorts(node);
 }
 

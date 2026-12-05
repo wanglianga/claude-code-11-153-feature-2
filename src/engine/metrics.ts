@@ -6,6 +6,8 @@
  * emitted, and resident rows held. Nothing here is estimated or synthesized.
  */
 
+import type { ReachCounters } from './reach';
+
 export interface NodeMetrics {
   nodeId: string;
   /** Candidate row pairs compared (nested scans) or bucket candidates checked. */
@@ -42,6 +44,8 @@ export interface NodeMetrics {
   buckets: number;
   /** True once the hash build side was fully consumed (not during build). */
   hashBuiltComplete: boolean;
+  /** Positive recursive reachability counters (reach card only). */
+  reach: ReachCounters | null;
 }
 
 export function newMetrics(nodeId: string): NodeMetrics {
@@ -64,6 +68,7 @@ export function newMetrics(nodeId: string): NodeMetrics {
     rescans: 0,
     buckets: 0,
     hashBuiltComplete: false,
+    reach: null,
   };
 }
 
@@ -82,4 +87,6 @@ export interface PlanMetrics {
   totalRows: number | null;
   elapsedMs: number;
   perNode: Record<string, NodeMetrics>;
+  /** Aggregated reach-card counters (null when the plan has no reach run). */
+  reach: ReachCounters | null;
 }

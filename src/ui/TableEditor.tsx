@@ -4,16 +4,20 @@
  * Any change re-executes the current plan; it never rewrites the plan itself.
  */
 
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { BaseTable, addBaseColumn, addBaseRow, copyBaseRow, deleteBaseRow, editBaseCell } from '../engine/table';
 import { Cell, NULL_CELL, cellLabel, parseLiteral, ColType } from '../engine/values';
 
 interface Props {
   table: BaseTable;
   onChange: (next: BaseTable) => void;
+  /** Stable row id to highlight (a reach witness edge hop). */
+  highlightRid?: number | null;
+  /** Changes when a new locate request arrives, re-triggering scroll. */
+  highlightNonce?: number;
 }
 
-export default function TableEditor({ table, onChange }: Props) {
+export default function TableEditor({ table, onChange, highlightRid = null, highlightNonce = 0 }: Props) {
   const [editing, setEditing] = useState<{ rid: number; col: number } | null>(null);
   const [draft, setDraft] = useState('');
   const [error, setError] = useState<string | null>(null);
@@ -49,6 +53,15 @@ export default function TableEditor({ table, onChange }: Props) {
   const removeRow = (rid: number) => {
     onChange(deleteBaseRow(table, rid));
   };
+
+  // Scroll a witness-located edge row into view inside the grid scroll area.
+  useEffect(() => {
+    if (highlightRid == null || !highlightNonce) return;
+    const el = document.querySelector<HTMLElement>(`tr[data-row-rid="${highlightRid}"]`);
+    if (el && typeof el.scrollIntoView === 'function') {
+      el.scrollIntoView({ block: 'center', behavior: 'smooth' });
+    }
+  }, [highlightRid, highlightNonce, table.id]);
 
   const addColumn = () => {
     try {
@@ -99,7 +112,7 @@ export default function TableEditor({ table, onChange }: Props) {
           </thead>
           <tbody>
             {table.rows.map((row) => (
-              <tr key={row.rid}>
+              <tr key={row.rid} data-row-rid={row.rid} className={row.rid === highlightRid ? 'row-highlight' : ''}>
                 <td className="sticky-no mono">#{row.rid}</td>
                 {table.columns.map((c, ci) => {
                   const cell = row.cells[ci] ?? NULL_CELL;
